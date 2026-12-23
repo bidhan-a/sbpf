@@ -13,6 +13,9 @@ pub use {
 };
 
 #[cfg(test)]
+mod test_utils;
+
+#[cfg(test)]
 mod tests {
     use {
         crate::{Runtime, config::RuntimeConfig},

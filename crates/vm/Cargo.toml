@@ -15,6 +15,7 @@ crate-type = ["cdylib", "lib"]
 name = "sbpf_vm"
 
 [dependencies]
+solana-instruction-error = { workspace = true }
 either = { workspace = true }
 sbpf-common = { workspace = true }
 serde = { workspace = true }

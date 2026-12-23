@@ -70,6 +70,7 @@ rust-version = "1.90"
 [workspace.dependencies]
 anyhow = "1.0.86"
 base64 = "0.22"
+bytemuck = { version = "1.25.2", features = ["min_const_generics"] }
 either = { version = "1.16.0", features = ["serde"] }
 num-derive = "0.4"
 num-traits = "0.2"
@@ -84,6 +85,11 @@ sha2 = "0.11.0"
 sha3 = "0.12.0"
 wincode = "0.6.0"
 blake3 = { version = "1.8.5", features = ["traits-preview"] }
+k256 = { version = "0.14.0", default-features = false, features = [
+    "ecdsa",
+    "precomputed-tables",
+    "std",
+] }
 toml = "1.1.3"
 solana-address = { version = "2.9.1", features = [
     "atomic",
@@ -92,6 +98,9 @@ solana-address = { version = "2.9.1", features = [
 ] }
 solana-account = "5.0.0"
 solana-instruction = "4.0.0"
+solana-instruction-error = "3.1.0"
+solana-sdk-ids = "3.1.0"
+solana-loader-v3-interface = "9.0.0"
 solana-rent = "4.5.0"
 solana-clock = "4.0.0"
 solana-epoch-schedule = "3.4.0"
@@ -103,6 +112,13 @@ solana-native-token = "3.0.0"
 solana-stake-history = "2.1.0"
 solana-slot-hashes = "4.0.0"
 solana-epoch-rewards = "3.2.0"
+solana-big-mod-exp = "4.0.0"
+solana-poseidon = "5.0.1"
+solana-bn254 = "3.2.1"
+solana-curve25519 = "4.0.1"
+solana-bls12-381-syscall = "0.1.1"
+solana-secp256r1 = "0.1.0"
+solana-define-syscall = "5.4.0"
 sbpf-assembler = { path = "crates/assembler", version = "0.4.0" }
 sbpf-disassembler = { path = "crates/disassembler", version = "0.4.0" }
 sbpf-debugger = { path = "crates/debugger", version = "0.4.0" }

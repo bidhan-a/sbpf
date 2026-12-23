@@ -7,6 +7,8 @@ use {
     },
 };
 
+const BPF_ALIGN_OF_U128: usize = 8;
+
 fn mem_op_consume(n: u64, compute: &ComputeMeter, costs: &ExecutionCost) -> SbpfVmResult<()> {
     let cost = costs
         .mem_op_base_cost
@@ -105,6 +107,28 @@ pub fn sol_memcmp(
     Ok(0)
 }
 
+pub fn sol_alloc_free(
+    registers: [u64; 5],
+    memory: &mut Memory,
+    compute: &ComputeMeter,
+    costs: &ExecutionCost,
+) -> SbpfVmResult<u64> {
+    compute.consume(costs.syscall_base_cost)?;
+
+    let (size, free_addr) = (registers[0], registers[1]);
+
+    let Ok(layout) = std::alloc::Layout::from_size_align(size as usize, BPF_ALIGN_OF_U128) else {
+        return Ok(0);
+    };
+    if free_addr != 0 {
+        return Ok(0);
+    }
+    match memory.alloc_aligned(layout.size() as u64, layout.align() as u64) {
+        Ok(addr) => Ok(addr),
+        Err(_) => Ok(0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use {
@@ -112,6 +136,77 @@ mod tests {
         crate::syscalls::tests::test_helpers::{costs, make_memory, meter},
         sbpf_vm::{errors::SbpfVmError, memory::Memory},
     };
+
+    #[test]
+    fn alloc_free_charges_all_outcomes_before_layout_and_heap_access() {
+        for (size, free) in [(8, 0), (8, u64::MAX), (u64::MAX, 0), (65_537, 0)] {
+            for limit in [99, 100] {
+                let mut memory = make_memory();
+                memory.alloc(3).unwrap();
+                let compute = meter(limit);
+                let result = sol_alloc_free([size, free, 0, 0, 0], &mut memory, &compute, &costs());
+                if limit == 99 {
+                    assert!(matches!(
+                        result,
+                        Err(SbpfVmError::ComputeBudgetExceeded {
+                            limit: 99,
+                            consumed: 100
+                        })
+                    ));
+                    assert_eq!(compute.get_consumed(), 0);
+                    assert_eq!(memory.heap_ptr, 3);
+                } else {
+                    let expected = if size == 8 && free == 0 {
+                        Memory::HEAP_START + 8
+                    } else {
+                        0
+                    };
+                    assert_eq!(result.unwrap(), expected);
+                    assert_eq!(compute.get_consumed(), 100);
+                    assert_eq!(memory.heap_ptr, if expected == 0 { 3 } else { 16 });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn alloc_free_exact_fit_failure_free_and_zero_size_preserve_position() {
+        let mut memory = Memory::new(vec![], vec![], 16, 16);
+        let compute = meter(500);
+        memory.alloc(3).unwrap();
+        assert_eq!(
+            sol_alloc_free([0, 0, 0, 0, 0], &mut memory, &compute, &costs()).unwrap(),
+            Memory::HEAP_START + 8
+        );
+        assert_eq!(memory.heap_ptr, 8);
+        assert_eq!(
+            sol_alloc_free([9, 0, 0, 0, 0], &mut memory, &compute, &costs()).unwrap(),
+            0
+        );
+        assert_eq!(memory.heap_ptr, 8);
+        assert_eq!(
+            sol_alloc_free(
+                [8, Memory::HEAP_START, 0, 0, 0],
+                &mut memory,
+                &compute,
+                &costs()
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(memory.heap_ptr, 8);
+        assert_eq!(
+            sol_alloc_free([8, 0, 0, 0, 0], &mut memory, &compute, &costs()).unwrap(),
+            Memory::HEAP_START + 8
+        );
+        assert_eq!(memory.heap_ptr, 16);
+        assert_eq!(
+            sol_alloc_free([1, 0, 0, 0, 0], &mut memory, &compute, &costs()).unwrap(),
+            0
+        );
+        assert_eq!(memory.heap_ptr, 16);
+        assert_eq!(compute.get_consumed(), 500);
+    }
 
     #[test]
     fn test_memcpy_basic() {
@@ -331,5 +426,86 @@ mod tests {
             sol_memcmp(registers, &mut memory, &meter(9), &costs()),
             Err(SbpfVmError::ComputeBudgetExceeded { .. })
         ));
+    }
+
+    #[test]
+    fn test_alloc_free_allocates_8_byte_aligned() {
+        let mut memory = make_memory();
+
+        assert_eq!(
+            sol_alloc_free([8, 0, 0, 0, 0], &mut memory, &meter(1_000_000), &costs()).unwrap(),
+            Memory::HEAP_START
+        );
+        assert_eq!(
+            sol_alloc_free([1, 0, 0, 0, 0], &mut memory, &meter(1_000_000), &costs()).unwrap(),
+            Memory::HEAP_START + 8
+        );
+        assert_eq!(memory.heap_ptr, 9);
+    }
+
+    #[test]
+    fn test_alloc_free_realigns_after_unaligned_size() {
+        let mut memory = make_memory();
+
+        sol_alloc_free([3, 0, 0, 0, 0], &mut memory, &meter(1_000_000), &costs()).unwrap();
+        assert_eq!(
+            sol_alloc_free([1, 0, 0, 0, 0], &mut memory, &meter(1_000_000), &costs()).unwrap(),
+            Memory::HEAP_START + 8
+        );
+    }
+
+    #[test]
+    fn test_alloc_free_zero_size_keeps_position() {
+        let mut memory = make_memory();
+
+        assert_eq!(
+            sol_alloc_free([0, 0, 0, 0, 0], &mut memory, &meter(1_000_000), &costs()).unwrap(),
+            Memory::HEAP_START
+        );
+        assert_eq!(memory.heap_ptr, 0);
+    }
+
+    #[test]
+    fn test_alloc_free_returns_zero_on_exhaustion_or_overflow() {
+        let mut memory = make_memory();
+        let heap_len = memory.heap.len() as u64;
+
+        assert_eq!(
+            sol_alloc_free(
+                [heap_len + 1, 0, 0, 0, 0],
+                &mut memory,
+                &meter(1_000_000),
+                &costs(),
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            sol_alloc_free(
+                [u64::MAX, 0, 0, 0, 0],
+                &mut memory,
+                &meter(1_000_000),
+                &costs()
+            )
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn test_alloc_free_ignores_free_calls() {
+        let mut memory = make_memory();
+
+        assert_eq!(
+            sol_alloc_free(
+                [8, Memory::HEAP_START, 0, 0, 0],
+                &mut memory,
+                &meter(1_000_000),
+                &costs(),
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(memory.heap_ptr, 0);
     }
 }

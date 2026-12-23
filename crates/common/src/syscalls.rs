@@ -26,6 +26,7 @@ pub const REGISTERED_SYSCALLS: &[&str] = &[
     "sol_memset_",
     "sol_invoke_signed_c",
     "sol_invoke_signed_rust",
+    "sol_invoke_signed_v2",
     "sol_alloc_free_",
     "sol_set_return_data",
     "sol_get_return_data",
@@ -50,3 +51,21 @@ pub static SYSCALLS: SyscallMap<'static> =
     SyscallMap::from_entries(&compute_syscall_entries_const::<
         { REGISTERED_SYSCALLS.len() },
     >(REGISTERED_SYSCALLS));
+
+#[cfg(test)]
+mod tests {
+    use {super::*, std::collections::HashSet, syscall_map::murmur3_32};
+
+    #[test]
+    fn registry_has_unique_names_and_hashes() {
+        let mut names = HashSet::new();
+        let mut hashes = HashSet::new();
+        assert_eq!(SYSCALLS.len(), REGISTERED_SYSCALLS.len());
+        for &name in REGISTERED_SYSCALLS {
+            assert!(names.insert(name), "duplicate name: {name}");
+            let hash = murmur3_32(name);
+            assert!(hashes.insert(hash), "duplicate hash: {name}, {hash:#x}");
+            assert_eq!(SYSCALLS.get(hash), Some(name), "{name}");
+        }
+    }
+}

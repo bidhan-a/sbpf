@@ -100,6 +100,43 @@ pub fn sol_get_epoch_rewards_sysvar(
     Ok(0)
 }
 
+pub fn sol_get_epoch_stake(
+    registers: [u64; 5],
+    memory: &Memory,
+    compute: &ComputeMeter,
+    costs: &ExecutionCost,
+    sysvars: &SysvarContext,
+) -> SbpfVmResult<u64> {
+    let var_addr = registers[0];
+
+    if var_addr == 0 {
+        compute.consume(costs.syscall_base_cost)?;
+        return Ok(sysvars.epoch_stake.total_active_stake);
+    }
+
+    compute.consume(
+        costs
+            .syscall_base_cost
+            .saturating_add(
+                32u64
+                    .checked_div(costs.cpi_bytes_per_unit)
+                    .unwrap_or(u64::MAX),
+            )
+            .saturating_add(costs.mem_op_base_cost),
+    )?;
+    let vote_bytes: [u8; 32] = memory
+        .read_bytes(var_addr, 32)?
+        .try_into()
+        .expect("read_bytes returns exactly 32 bytes");
+    let vote_address = Address::from(vote_bytes);
+    Ok(sysvars
+        .epoch_stake
+        .vote_account_stakes
+        .get(&vote_address)
+        .copied()
+        .unwrap_or(0))
+}
+
 pub fn sol_get_sysvar(
     registers: [u64; 5],
     memory: &mut Memory,
@@ -376,5 +413,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ret, 1);
+    }
+
+    #[test]
+    fn test_sol_get_epoch_stake_total() {
+        let mut sysvars = SysvarContext::default();
+        sysvars.epoch_stake.total_active_stake = 500_000_000;
+
+        let memory = make_memory();
+        let compute = meter(1_000_000);
+        let ret =
+            sol_get_epoch_stake([0, 0, 0, 0, 0], &memory, &compute, &costs(), &sysvars).unwrap();
+        assert_eq!(ret, 500_000_000);
+        assert_eq!(compute.get_consumed(), 100);
+    }
+
+    #[test]
+    fn test_sol_get_epoch_stake_vote_account() {
+        let mut memory = make_memory();
+        let mut sysvars = SysvarContext::default();
+        let vote = Address::from([9u8; 32]);
+        sysvars.epoch_stake.vote_account_stakes.insert(vote, 42);
+
+        memory
+            .write_bytes(Memory::HEAP_START, vote.as_ref())
+            .unwrap();
+
+        let registers = [Memory::HEAP_START, 0, 0, 0, 0];
+        let compute = meter(1_000_000);
+        let ret = sol_get_epoch_stake(registers, &memory, &compute, &costs(), &sysvars).unwrap();
+        assert_eq!(ret, 42);
+        // syscall_base_cost(100) + 32/250(0) + mem_op_base_cost(10)
+        assert_eq!(compute.get_consumed(), 110);
+    }
+
+    #[test]
+    fn test_sol_get_epoch_stake_unknown_vote_account() {
+        let mut memory = make_memory();
+        let sysvars = SysvarContext::default();
+        memory.write_bytes(Memory::HEAP_START, &[7u8; 32]).unwrap();
+
+        let registers = [Memory::HEAP_START, 0, 0, 0, 0];
+        let ret =
+            sol_get_epoch_stake(registers, &memory, &meter(1_000_000), &costs(), &sysvars).unwrap();
+        assert_eq!(ret, 0);
     }
 }

@@ -150,6 +150,9 @@ impl Memory {
     }
 
     pub fn read_bytes(&self, addr: u64, len: usize) -> SbpfVmResult<&[u8]> {
+        if len == 0 {
+            return Ok(&[]);
+        }
         let (region, offset) = self.translate(addr)?;
         self.get_slice(region, offset, len)
     }
@@ -190,6 +193,9 @@ impl Memory {
     }
 
     pub fn write_bytes(&mut self, addr: u64, bytes: &[u8]) -> SbpfVmResult<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
         let (region, offset) = self.translate(addr)?;
         let slice = self.get_slice_mut(region, offset, bytes.len())?;
         slice.copy_from_slice(bytes);
@@ -197,6 +203,9 @@ impl Memory {
     }
 
     pub fn check_writable(&mut self, addr: u64, len: usize) -> SbpfVmResult<()> {
+        if len == 0 {
+            return Ok(());
+        }
         let (region, offset) = self.translate(addr)?;
         let _ = self.get_slice_mut(region, offset, len)?;
         Ok(())
@@ -214,6 +223,29 @@ impl Memory {
         Ok(addr)
     }
 
+    pub fn alloc_aligned(&mut self, size: u64, align: u64) -> SbpfVmResult<u64> {
+        if !align.is_power_of_two() {
+            return Err(SbpfVmError::InvalidOperand);
+        }
+        let size_usize = size as usize;
+        let align_usize = align as usize;
+        let aligned_offset = self
+            .heap_ptr
+            .checked_add(align_usize - 1)
+            .map(|v| v & !(align_usize - 1))
+            .ok_or(SbpfVmError::MemoryOutOfBounds(Self::HEAP_START, size_usize))?;
+        let end_offset = aligned_offset
+            .checked_add(size_usize)
+            .filter(|&end| end <= self.heap.len())
+            .ok_or(SbpfVmError::MemoryOutOfBounds(
+                Self::HEAP_START.saturating_add(aligned_offset as u64),
+                size_usize,
+            ))?;
+        let addr = Self::HEAP_START + aligned_offset as u64;
+        self.heap_ptr = end_offset;
+        Ok(addr)
+    }
+
     pub fn reset_heap(&mut self) {
         self.heap_ptr = 0;
         self.heap.fill(0);
@@ -223,6 +255,94 @@ impl Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aligned_allocator_checked_overflow_and_invalid_alignment_preserve_state() {
+        for (position, size, align, invalid_operand) in [
+            (3, 1, 0, true),
+            (3, 1, 3, true),
+            (usize::MAX, 1, 8, false), // Synthetic cursor exercises checked alignment.
+            (8, u64::MAX, 8, false),   // Checked end-offset addition.
+            (3, 17, 8, false),         // Aligned end exceeds backing storage.
+        ] {
+            let mut memory = Memory::new(vec![], vec![], 16, 16);
+            memory.heap.fill(0xa5);
+            memory.heap_ptr = position;
+            let error = memory.alloc_aligned(size, align).unwrap_err();
+            if invalid_operand {
+                assert!(matches!(error, SbpfVmError::InvalidOperand));
+            } else {
+                assert!(matches!(error, SbpfVmError::MemoryOutOfBounds(..)));
+            }
+            assert_eq!(memory.heap_ptr, position);
+            assert_eq!(memory.heap, [0xa5; 16]);
+        }
+    }
+
+    #[test]
+    fn aligned_allocator_zero_size_exact_fit_and_recovery_after_failure() {
+        let mut memory = Memory::new(vec![], vec![], 16, 16);
+        memory.alloc(3).unwrap();
+        assert_eq!(memory.alloc_aligned(0, 8).unwrap(), Memory::HEAP_START + 8);
+        assert_eq!(memory.heap_ptr, 8);
+        assert!(memory.alloc_aligned(9, 8).is_err());
+        assert_eq!(memory.heap_ptr, 8);
+        assert_eq!(memory.alloc_aligned(8, 8).unwrap(), Memory::HEAP_START + 8);
+        assert_eq!(memory.heap_ptr, 16);
+        assert_eq!(memory.alloc_aligned(0, 8).unwrap(), Memory::HEAP_START + 16);
+        assert!(memory.alloc_aligned(1, 8).is_err());
+        assert_eq!(memory.heap_ptr, 16);
+    }
+
+    #[test]
+    fn zero_length_bypass_and_checked_range_overflow_do_not_mutate_memory() {
+        let mut memory = Memory::new(vec![0xa5; 16], vec![0xa5; 16], 16, 16);
+        memory.stack.fill(0xa5);
+        memory.heap.fill(0xa5);
+        for addr in [
+            0,
+            1,
+            u64::MAX,
+            Memory::INPUT_START + 16,
+            Memory::HEAP_START + 16,
+        ] {
+            assert_eq!(memory.read_bytes(addr, 0).unwrap(), &[]);
+            memory.write_bytes(addr, &[]).unwrap();
+            memory.check_writable(addr, 0).unwrap();
+        }
+        for addr in [
+            Memory::INPUT_START + 8,
+            Memory::STACK_START + 8,
+            Memory::HEAP_START + 8,
+        ] {
+            for len in [9, usize::MAX] {
+                assert!(
+                    matches!(memory.read_bytes(addr, len), Err(SbpfVmError::MemoryOutOfBounds(8, n)) if n == len)
+                );
+                assert!(
+                    matches!(memory.check_writable(addr, len), Err(SbpfVmError::MemoryOutOfBounds(8, n)) if n == len)
+                );
+            }
+            assert!(memory.write_bytes(addr, &[1; 9]).is_err());
+        }
+        assert!(matches!(
+            memory.check_writable(0, 1),
+            Err(SbpfVmError::InvalidMemoryAccess(0))
+        ));
+        for bytes in [&memory.input, &memory.rodata, &memory.stack, &memory.heap] {
+            assert_eq!(bytes.as_slice(), &[0xa5; 16]);
+        }
+        for addr in [
+            Memory::INPUT_START + 8,
+            Memory::STACK_START + 8,
+            Memory::HEAP_START + 8,
+        ] {
+            memory.check_writable(addr, 8).unwrap();
+            assert_eq!(memory.read_bytes(addr, 8).unwrap(), &[0xa5; 8]);
+            memory.write_bytes(addr, &[0x42; 8]).unwrap();
+            assert_eq!(memory.read_bytes(addr, 8).unwrap(), &[0x42; 8]);
+        }
+    }
 
     #[test]
     fn test_memory_regions() {
@@ -282,6 +402,36 @@ mod tests {
 
         memory.write_u64(addr1, 0x12345678).unwrap();
         assert_eq!(memory.read_u64(addr1).unwrap(), 0x12345678);
+    }
+
+    #[test]
+    fn test_alloc_aligned() {
+        let mut memory = Memory::new(vec![], vec![], 1024, 1024);
+
+        assert_eq!(memory.alloc_aligned(1, 8).unwrap(), Memory::HEAP_START);
+        assert_eq!(memory.alloc_aligned(1, 8).unwrap(), Memory::HEAP_START + 8);
+        memory.alloc_aligned(3, 8).unwrap();
+        assert_eq!(memory.alloc_aligned(1, 8).unwrap(), Memory::HEAP_START + 24);
+
+        assert!(memory.alloc_aligned(2048, 8).is_err());
+        assert!(memory.alloc_aligned(u64::MAX, 8).is_err());
+        assert!(matches!(
+            memory.alloc_aligned(8, 0),
+            Err(SbpfVmError::InvalidOperand)
+        ));
+        assert!(matches!(
+            memory.alloc_aligned(8, 3),
+            Err(SbpfVmError::InvalidOperand)
+        ));
+    }
+
+    #[test]
+    fn test_zero_length_ops_ignore_address() {
+        let mut memory = Memory::new(vec![], vec![], 1024, 1024);
+
+        assert_eq!(memory.read_bytes(1, 0).unwrap(), &[]);
+        memory.write_bytes(1, &[]).unwrap();
+        memory.check_writable(1, 0).unwrap();
     }
 
     #[test]

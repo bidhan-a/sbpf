@@ -12,6 +12,24 @@ pub enum SbpfVmError {
     #[error("Memory region out of bounds: address {0:#x}, length {1}")]
     MemoryOutOfBounds(u64, usize),
 
+    #[error("Unaligned pointer")]
+    UnalignedPointer,
+
+    #[error("InvalidLength")]
+    InvalidLength,
+
+    #[error("InvalidAttribute")]
+    InvalidAttribute,
+
+    #[error("Arithmetic overflow")]
+    ArithmeticOverflow,
+
+    #[error("Invalid parameters.")]
+    InvalidPoseidonParameters,
+
+    #[error("Invalid endianness.")]
+    InvalidPoseidonEndianness,
+
     #[error("Invalid operand")]
     InvalidOperand,
 
@@ -47,6 +65,30 @@ pub enum SbpfVmError {
 
     #[error("Invalid slice conversion")]
     InvalidSliceConversion,
+
+    #[error("{0}")]
+    InstructionError(#[from] solana_instruction_error::InstructionError),
+
+    #[error("Invalid pointer")]
+    InvalidPointer,
+
+    #[error("Too many signers")]
+    TooManySigners,
+
+    #[error("Could not create program address with signer seeds: {0}")]
+    BadSeeds(String),
+
+    #[error("Invoked an instruction with too many accounts ({num_accounts} > {max_accounts})")]
+    MaxInstructionAccountsExceeded {
+        num_accounts: u64,
+        max_accounts: u64,
+    },
+
+    #[error("Invoked an instruction with data that is too large ({data_len} > {max_data_len})")]
+    MaxInstructionDataLenExceeded { data_len: u64, max_data_len: u64 },
+
+    #[error("Program {0} not supported by inner instructions")]
+    ProgramNotSupported(String),
 }
 
 pub type SbpfVmResult<T> = Result<T, SbpfVmError>;

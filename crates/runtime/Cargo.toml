@@ -16,6 +16,7 @@ name = "sbpf_runtime"
 
 [dependencies]
 base64 = { workspace = true }
+bytemuck = { workspace = true }
 wincode = { workspace = true }
 blake3 = { workspace = true }
 bs58 = { workspace = true }
@@ -25,9 +26,13 @@ sbpf-disassembler = { workspace = true }
 sbpf-vm = { workspace = true }
 sha2 = { workspace = true }
 sha3 = { workspace = true }
+k256 = { workspace = true }
 solana-address = { workspace = true }
 solana-account = { workspace = true }
 solana-instruction = { workspace = true }
+solana-instruction-error = { workspace = true }
+solana-sdk-ids = { workspace = true }
+solana-loader-v3-interface = { workspace = true }
 solana-rent = { workspace = true, features = ["wincode", "sysvar"] }
 solana-clock = { workspace = true, features = ["wincode", "sysvar"] }
 solana-epoch-schedule = { workspace = true, features = ["wincode", "sysvar"] }
@@ -39,9 +44,17 @@ solana-stake-history = { workspace = true, features = ["wincode", "sysvar"] }
 solana-slot-hashes = { workspace = true, features = ["wincode", "sysvar"] }
 solana-epoch-rewards = { workspace = true, features = ["wincode", "sysvar"] }
 solana-system-interface = { workspace = true }
+solana-big-mod-exp = { workspace = true }
+solana-poseidon = { workspace = true }
+solana-bn254 = { workspace = true }
+solana-curve25519 = { workspace = true }
+solana-bls12-381-syscall = { workspace = true }
+solana-secp256r1 = { workspace = true }
+solana-define-syscall = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+sbpf-assembler = { workspace = true }
 solana-program-pack = { workspace = true }
 spl-token-interface = "3.0.0"
 spl-associated-token-account-interface = "2.0.0"
